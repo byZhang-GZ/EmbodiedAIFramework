@@ -1,0 +1,216 @@
+# ============================================================
+# 终端机器人配置文件 (Terminal Robot Configuration)
+# ============================================================
+# 本配置文件用于管理具身智能端云协同分层感知架构中
+# 终端侧（快系统）的所有运行参数。
+#
+# 架构说明：
+#   - 终端侧作为"快系统"，运行高频视觉伺服闭环
+#   - 负责实时感知、目标追踪、语义初筛
+#   - 仅上传经过筛选的高价值数据至边缘端
+#
+# 作者: Boyuan
+# 日期: 2024-12
+# ============================================================
+
+# ----------------------------------------------------------
+# 系统基础配置
+# ----------------------------------------------------------
+system:
+  # 计算设备配置
+  # - "cuda:0": 使用第一块 GPU
+  # - "cuda:1": 使用第二块 GPU
+  # - "cpu": 使用 CPU（不推荐，速度慢）
+  device: "cuda:0"
+  
+  # 摄像头设备 ID
+  # - 0: 默认摄像头
+  # - 1, 2, ...: 其他摄像头
+  # - 也可以是视频文件路径，如 "/path/to/video.mp4"
+  camera_id: 0
+  
+  # 图像分辨率
+  image_width: 640
+  image_height: 480
+  
+  # 日志级别: DEBUG, INFO, WARNING, ERROR
+  log_level: "INFO"
+
+# ----------------------------------------------------------
+# 感知层配置 (Perception Layer)
+# ----------------------------------------------------------
+perception:
+  
+  # ======== 视觉路由器 (Visual Router) ========
+  # 用于在检测前判断画面是否静止，节省算力
+  # 原理：帧差法 + 面积阈值判断
+  visual_router:
+    # 是否启用视觉路由
+    # - true: 画面静止时跳过检测
+    # - false: 每帧都进行检测
+    enable: true
+    
+    # 像素差异阈值 (0-255)
+    # - 值越小，对微小变化越敏感
+    # - 推荐范围: 15-50
+    diff_threshold: 25
+    
+    # 变化面积占比阈值
+    # - 当变化区域超过此比例时，认为有运动
+    # - 0.01 表示 1%
+    # - 推荐范围: 0.005-0.05
+    min_area_ratio: 0.01
+  
+  # ======== 开放词汇检测器 (YOLO-World) ========
+  # 任务驱动的零样本目标检测
+  # 接收边缘端下发的检测 Prompt，进行广义视觉搜索
+  detector:
+    # 模型类型
+    model_type: "yolo_world_x"  # s/m/l/x
+    
+    # 配置文件路径（相对于 YOLO-World 目录）
+    config_path: "configs/pretrain/yolo_world_v2_x_vlpan_bn_2e-3_100e_4x8gpus_obj365v1_goldg_train_1280ft_lvis_minival.py"
+    
+    # 模型权重路径
+    checkpoint_path: "weights/yolo_world_v2_x_obj365v1_goldg_cc3mlite_pretrain_1280ft-14996a36.pth"
+    
+    # 置信度阈值（初筛阈值）
+    # - 设置较低以保证召回率（Recall）
+    # - 后续由 SVLM 进行精细筛选
+    # - 推荐范围: 0.05-0.3
+    conf_threshold: 0.1
+    
+    # IoU 阈值（用于 NMS 非极大值抑制）
+    # - 值越大，允许更多重叠框
+    # - 推荐范围: 0.4-0.6
+    iou_threshold: 0.5
+    
+    # 输入图像尺寸
+    input_size: 640
+    
+    # 最大检测数量
+    max_detections: 100
+    
+    # 默认检测 Prompt（可被边缘端动态覆盖）
+    default_prompts:
+      - "person"
+      - "bottle"
+      - "cup"
+      - "book"
+  
+  # ======== 目标追踪器 (ByteTrack) ========
+  # 将离散检测结果关联为具有连续生命周期的轨迹
+  # 起到"时空桥梁"作用，实现感知-认知的时间解耦
+  tracker:
+    # 轨迹缓冲帧数
+    # - 目标丢失后保留的帧数
+    # - 超过此帧数则删除轨迹
+    track_buffer: 30
+    
+    # 匹配阈值
+    # - IoU 匹配的最小阈值
+    # - 推荐范围: 0.7-0.9
+    match_thresh: 0.8
+    
+    # 轨迹确认阈值
+    # - 新轨迹需要连续检测到的帧数才能确认
+    confirm_frames: 3
+    
+    # 高置信度阈值（用于触发 SVLM 验证）
+    high_conf_thresh: 0.6
+    
+    # 歧义区间（用于强制 SVLM 验证）
+    ambiguous_conf_range:
+      low: 0.4
+      high: 0.7
+
+# ----------------------------------------------------------
+# 语义验证层配置 (SVLM - Small Vision-Language Model)
+# ----------------------------------------------------------
+svlm:
+  # 是否启用 SVLM 异步验证
+  enable: true
+  
+  # 模型路径或名称
+  model_name: "Qwen/Qwen2-VL-2B-Instruct"
+  
+  # 验证队列最大长度
+  queue_max_size: 10
+  
+  # 验证超时时间（秒）
+  timeout: 5.0
+  
+  # RoI 裁剪时的外扩比例
+  # - 1.2 表示边界框外扩 20%，保留背景上下文
+  roi_expand_ratio: 1.2
+  
+  # 触发条件配置
+  triggers:
+    # 首现触发：新 ID 出现时触发
+    on_new_track: true
+    
+    # 歧义触发：置信度模糊时触发
+    on_ambiguous_conf: true
+    
+    # 动作前触发：执行抓取前强制验证
+    on_pre_action: true
+
+# ----------------------------------------------------------
+# 通信层配置 (Communication Layer)
+# ----------------------------------------------------------
+communication:
+  # 边缘端服务器 IP 地址
+  server_ip: "127.0.0.1"
+  
+  # 服务端口
+  port: 5555
+  
+  # 通信协议: "http", "websocket", "grpc"
+  protocol: "http"
+  
+  # 连接超时（秒）
+  timeout: 10.0
+  
+  # 重试次数
+  max_retries: 3
+  
+  # 上传数据压缩
+  compression:
+    enable: true
+    # 图像质量 (JPEG): 1-100
+    image_quality: 85
+    # 图像最大边长（超过则缩放）
+    max_image_size: 1280
+
+# ----------------------------------------------------------
+# 状态管理配置
+# ----------------------------------------------------------
+state_manager:
+  # 目标状态表持久化
+  persist_state: false
+  state_file: "cache/track_states.json"
+  
+  # 状态定义
+  states:
+    - "pending"      # 待验证
+    - "confirmed"    # 已确认目标
+    - "rejected"     # 已排除
+    - "uploading"    # 上传中
+    - "completed"    # 已完成
+
+# ----------------------------------------------------------
+# 调试与可视化配置
+# ----------------------------------------------------------
+debug:
+  # 是否启用可视化窗口
+  enable_visualization: true
+  
+  # 是否保存调试图像
+  save_debug_images: false
+  debug_image_dir: "debug_output/"
+  
+  # 是否打印详细日志
+  verbose: false
+  
+  # FPS 显示
+  show_fps: true
